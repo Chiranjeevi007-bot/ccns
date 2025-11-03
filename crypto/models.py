@@ -76,7 +76,9 @@ class EncryptedMessage(models.Model):
     signature = models.TextField()  # Ed25519 signature
     is_read = models.BooleanField(default=False)
     read_at = models.DateTimeField(null=True, blank=True)
-    expires_at = models.DateTimeField(null=True, blank=True)
+    is_destroyed = models.BooleanField(default=False)  # One-time read flag
+    destroyed_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)  # Auto-set to 1.5 hours from creation
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     
@@ -91,6 +93,27 @@ class EncryptedMessage(models.Model):
     
     def __str__(self):
         return f"{self.sender.email} -> {self.recipient_email} ({self.message_type})"
+    
+    def is_accessible(self):
+        """Check if message is still accessible (not destroyed and not expired)"""
+        from django.utils import timezone
+        
+        # Check if already destroyed
+        if self.is_destroyed:
+            return False
+        
+        # Check if expired (1.5 hours = 90 minutes)
+        if self.expires_at and timezone.now() > self.expires_at:
+            return False
+        
+        return True
+    
+    def mark_as_destroyed(self):
+        """Mark message as destroyed after first read"""
+        from django.utils import timezone
+        self.is_destroyed = True
+        self.destroyed_at = timezone.now()
+        self.save()
 
 
 class FileShare(models.Model):
@@ -201,7 +224,9 @@ class AuditLog(models.Model):
     resource_type = models.CharField(max_length=50, blank=True, null=True)  # file, message, contact, etc.
     resource_id = models.UUIDField(null=True, blank=True)
     details = models.JSONField(default=dict)
-    ip_address = models.GenericIPAddressField()
+    # Make ip_address optional because some audit events may not have a remote IP
+    # (for example, background tasks or system-generated events).
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
     user_agent = models.TextField(blank=True, null=True)
     previous_hash = models.CharField(max_length=64, blank=True, null=True)  # Previous log entry hash
     current_hash = models.CharField(max_length=64)  # Current log entry hash
@@ -228,6 +253,9 @@ class KeyVersion(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='key_versions')
     public_key = models.TextField()
+    encrypted_private_key = models.TextField(null=True, blank=True)  # Encrypted with user password
+    ed25519_public_key = models.TextField(null=True, blank=True)  # Ed25519 signing key
+    key_id = models.CharField(max_length=64, null=True, blank=True)  # Short identifier
     version = models.IntegerField()
     is_active = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)

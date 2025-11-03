@@ -8,6 +8,7 @@ from django.db import transaction
 from django.utils import timezone
 from django.core.mail import send_mail
 from django.conf import settings
+from datetime import timedelta
 import base64
 import json
 
@@ -53,7 +54,7 @@ class ContactListCreateView(generics.ListCreateAPIView):
             resource_type='contact',
             resource_id=contact.id,
             details={'contact_email': contact.contact_email},
-            ip_address=self.get_client_ip(),
+            ip_address=get_client_ip(self.request),
             user_agent=self.request.META.get('HTTP_USER_AGENT')
         )
 
@@ -77,7 +78,7 @@ class ContactDetailView(generics.RetrieveUpdateDestroyAPIView):
             resource_type='contact',
             resource_id=contact.id,
             details={'contact_email': contact.contact_email},
-            ip_address=self.get_client_ip(),
+            ip_address=get_client_ip(self.request),
             user_agent=self.request.META.get('HTTP_USER_AGENT')
         )
 
@@ -115,7 +116,7 @@ class FileUploadView(APIView):
                         resource_type='file',
                         resource_id=encrypted_file.id,
                         details={'filename': encrypted_file.filename, 'size': encrypted_file.original_size},
-                        ip_address=self.get_client_ip(),
+                        ip_address=get_client_ip(request),
                         user_agent=request.META.get('HTTP_USER_AGENT')
                     )
                     
@@ -161,7 +162,7 @@ class FileDownloadView(APIView):
                     resource_type='file',
                     resource_id=encrypted_file.id,
                     details={'filename': encrypted_file.filename},
-                    ip_address=self.get_client_ip(),
+                    ip_address=get_client_ip(request),
                     user_agent=request.META.get('HTTP_USER_AGENT')
                 )
                 
@@ -204,6 +205,9 @@ class MessageSendView(APIView):
                             status=status.HTTP_400_BAD_REQUEST
                         )
                     
+                    # Set expiration to 1.5 hours (90 minutes) from now
+                    expiration_time = timezone.now() + timedelta(minutes=90)
+                    
                     # Create encrypted message
                     message = EncryptedMessage.objects.create(
                         sender=request.user,
@@ -214,7 +218,7 @@ class MessageSendView(APIView):
                         encryption_key_wrapped=serializer.validated_data['encryption_key_wrapped'],
                         iv=serializer.validated_data['iv'],
                         signature=serializer.validated_data['signature'],
-                        expires_at=serializer.validated_data.get('expires_at')
+                        expires_at=expiration_time  # Auto-expire after 1.5 hours
                     )
                     
                     # Create audit log
@@ -224,7 +228,7 @@ class MessageSendView(APIView):
                         resource_type='message',
                         resource_id=message.id,
                         details={'recipient': recipient_email, 'type': message.message_type},
-                        ip_address=self.get_client_ip(),
+                        ip_address=get_client_ip(request),
                         user_agent=request.META.get('HTTP_USER_AGENT')
                     )
                     
@@ -242,29 +246,50 @@ class MessageSendView(APIView):
 
 
 class MessageListView(generics.ListAPIView):
-    """List user's messages"""
+    """List user's messages (both sent and received)"""
     
     serializer_class = EncryptedMessageSerializer
     permission_classes = [permissions.IsAuthenticated]
     
     def get_queryset(self):
-        return EncryptedMessage.objects.filter(recipient=self.request.user).order_by('-created_at')
+        # Return messages where user is either sender or recipient
+        from django.db.models import Q
+        return EncryptedMessage.objects.filter(
+            Q(recipient=self.request.user) | Q(sender=self.request.user)
+        ).order_by('-created_at')
 
 
 class MessageDetailView(generics.RetrieveAPIView):
-    """Retrieve message details"""
+    """Retrieve message details (one-time read with 1.5 hour expiration)"""
     
     serializer_class = EncryptedMessageSerializer
     permission_classes = [permissions.IsAuthenticated]
     
     def get_queryset(self):
-        return EncryptedMessage.objects.filter(recipient=self.request.user)
+        # Allow both sender and recipient to view
+        from django.db.models import Q
+        return EncryptedMessage.objects.filter(
+            Q(recipient=self.request.user) | Q(sender=self.request.user)
+        )
     
     def retrieve(self, request, *args, **kwargs):
         message = self.get_object()
         
-        # Mark as read if not already
-        if not message.is_read:
+        # Check if message is still accessible
+        if not message.is_accessible():
+            if message.is_destroyed:
+                return Response(
+                    {'error': 'This message has been destroyed after being read once. Self-destructing messages can only be viewed one time.'},
+                    status=status.HTTP_410_GONE
+                )
+            else:
+                return Response(
+                    {'error': 'This message has expired. Messages are only accessible for 1.5 hours after being sent.'},
+                    status=status.HTTP_410_GONE
+                )
+        
+        # Mark as read if recipient is viewing
+        if request.user == message.recipient and not message.is_read:
             message.is_read = True
             message.read_at = timezone.now()
             message.save()
@@ -276,11 +301,78 @@ class MessageDetailView(generics.RetrieveAPIView):
                 resource_type='message',
                 resource_id=message.id,
                 details={'sender': message.sender.email},
-                ip_address=self.get_client_ip(),
+                ip_address=get_client_ip(request),
                 user_agent=request.META.get('HTTP_USER_AGENT')
             )
         
         return Response(self.get_serializer(message).data)
+
+
+class MessageDecryptView(APIView):
+    """Decrypt and destroy message (one-time read)"""
+    
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def post(self, request, pk=None):
+        try:
+            # Get message
+            message = EncryptedMessage.objects.get(pk=pk)
+            
+            # Check if user has access (sender or recipient)
+            if request.user not in [message.sender, message.recipient]:
+                return Response(
+                    {'error': 'Access denied'},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+            
+            # Check if message is still accessible
+            if not message.is_accessible():
+                if message.is_destroyed:
+                    return Response(
+                        {'error': 'This message has already been viewed and destroyed. Self-destructing messages can only be read once.'},
+                        status=status.HTTP_410_GONE
+                    )
+                else:
+                    return Response(
+                        {'error': 'This message has expired. Messages are only accessible for 1.5 hours.'},
+                        status=status.HTTP_410_GONE
+                    )
+            
+            # Return message content (frontend will decrypt)
+            response_data = {
+                'id': str(message.id),
+                'sender': {
+                    'email': message.sender.email,
+                    'name': message.sender.get_full_name()
+                },
+                'encrypted_content': message.encrypted_content,
+                'message_type': message.message_type,
+                'created_at': message.created_at.isoformat(),
+                'expires_at': message.expires_at.isoformat() if message.expires_at else None,
+            }
+            
+            # Mark as destroyed after viewing (one-time read)
+            if request.user == message.recipient:
+                message.mark_as_destroyed()
+                
+                # Create audit log
+                AuditTrail.create_log_entry(
+                    user=request.user,
+                    action='message_decrypt_destroy',
+                    resource_type='message',
+                    resource_id=message.id,
+                    details={'sender': message.sender.email, 'one_time_read': True},
+                    ip_address=get_client_ip(request),
+                    user_agent=request.META.get('HTTP_USER_AGENT')
+                )
+            
+            return Response(response_data)
+            
+        except EncryptedMessage.DoesNotExist:
+            return Response(
+                {'error': 'Message not found'},
+                status=status.HTTP_404_NOT_FOUND
+            )
 
 
 class FileShareView(APIView):
@@ -313,7 +405,7 @@ class FileShareView(APIView):
                         resource_type='file_share',
                         resource_id=file_share.id,
                         details={'filename': encrypted_file.filename, 'shared_with': file_share.shared_with_email},
-                        ip_address=self.get_client_ip(),
+                        ip_address=get_client_ip(request),
                         user_agent=request.META.get('HTTP_USER_AGENT')
                     )
                     
@@ -371,7 +463,7 @@ class GroupListCreateView(generics.ListCreateAPIView):
             resource_type='group',
             resource_id=group.id,
             details={'group_name': group.name},
-            ip_address=self.get_client_ip(),
+            ip_address=get_client_ip(self.request),
             user_agent=self.request.META.get('HTTP_USER_AGENT')
         )
 
@@ -422,7 +514,7 @@ class PublicKeyUpdateView(APIView):
                     resource_type='key',
                     resource_id=request.user.id,
                     details={'new_version': new_version},
-                    ip_address=self.get_client_ip(),
+                    ip_address=get_client_ip(request),
                     user_agent=request.META.get('HTTP_USER_AGENT')
                 )
                 
@@ -464,7 +556,7 @@ class PublicKeyRevertView(APIView):
                     resource_type='key',
                     resource_id=request.user.id,
                     details={'reverted_to_version': previous_version},
-                    ip_address=self.get_client_ip(),
+                    ip_address=get_client_ip(request),
                     user_agent=request.META.get('HTTP_USER_AGENT')
                 )
                 
@@ -481,6 +573,73 @@ class PublicKeyRevertView(APIView):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
+class KeyGenerateView(APIView):
+    """Generate new cryptographic key pair for user"""
+    
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def post(self, request):
+        password = request.data.get('password')
+        
+        if not password:
+            return Response(
+                {'error': 'Password is required to generate and encrypt new keys'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Verify password
+        from django.contrib.auth import authenticate
+        user = authenticate(username=request.user.email, password=password)
+        
+        if not user:
+            return Response(
+                {'error': 'Invalid password'},
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+        
+        try:
+            # Generate new key pair
+            key_info = KeyManager.generate_user_keys(request.user, password)
+            
+            # Send new public key via email
+            try:
+                from django.core.mail import send_mail
+                from django.conf import settings
+                
+                send_mail(
+                    f'CCNS - New Public Key Generated (Version {key_info["version"]})',
+                    f'A new public key has been generated for your account:\n\nVersion: {key_info["version"]}\nKey ID: {key_info["key_id"]}\n\nPublic Key:\n{key_info["rsa_public"]}\n\nPlease save this key securely.',
+                    settings.EMAIL_HOST_USER,
+                    [request.user.email],
+                    fail_silently=False,
+                )
+            except Exception as e:
+                print(f"Failed to send email: {e}")
+            
+            # Create audit log
+            AuditTrail.create_log_entry(
+                user=request.user,
+                action='key_generate',
+                resource_type='key',
+                resource_id=request.user.id,
+                details={'version': key_info['version'], 'key_id': key_info['key_id']},
+                ip_address=get_client_ip(request),
+                user_agent=request.META.get('HTTP_USER_AGENT')
+            )
+            
+            return Response({
+                'message': 'New key pair generated successfully',
+                'version': key_info['version'],
+                'key_id': key_info['key_id'],
+                'public_key': key_info['rsa_public']
+            })
+        except Exception as e:
+            return Response(
+                {'error': f'Key generation failed: {str(e)}'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+
 class AuditLogListView(generics.ListAPIView):
     """List user's audit logs"""
     
@@ -489,6 +648,72 @@ class AuditLogListView(generics.ListAPIView):
     
     def get_queryset(self):
         return AuditLog.objects.filter(user=self.request.user).order_by('-timestamp')
+
+
+class KeyDecryptView(APIView):
+    """Retrieve and decrypt private key for a specific key version"""
+    
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def post(self, request):
+        key_version = request.data.get('key_version')
+        password = request.data.get('password')
+        
+        if not key_version or not password:
+            return Response(
+                {'error': 'Both key_version and password are required'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Verify password
+        from django.contrib.auth import authenticate
+        user = authenticate(username=request.user.email, password=password)
+        
+        if not user:
+            return Response(
+                {'error': 'Invalid password'},
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+        
+        try:
+            # Get the key version
+            key_obj = KeyVersion.objects.get(
+                user=request.user,
+                version=key_version
+            )
+            
+            # Decrypt the private key using the user's password
+            private_key_pem = KeyManager._decrypt_private_key(
+                key_obj.encrypted_private_key,
+                password
+            )
+            
+            # Create audit log
+            AuditTrail.create_log_entry(
+                user=request.user,
+                action='key_decrypt',
+                resource_type='key',
+                resource_id=key_obj.id,
+                details={'version': key_version},
+                ip_address=get_client_ip(request),
+                user_agent=request.META.get('HTTP_USER_AGENT')
+            )
+            
+            return Response({
+                'private_key': private_key_pem,
+                'version': key_version,
+                'key_id': key_obj.key_id
+            })
+        except KeyVersion.DoesNotExist:
+            return Response(
+                {'error': f'Key version {key_version} not found'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        except Exception as e:
+            return Response(
+                {'error': f'Failed to decrypt private key: {str(e)}'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
 
 class KeyVersionListView(generics.ListAPIView):
@@ -511,6 +736,33 @@ def verify_audit_trail(request):
         'is_valid': is_valid,
         'message': message
     })
+
+
+@api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
+def dashboard_stats(request):
+    """Get dashboard statistics for the user"""
+    try:
+        files_count = EncryptedFile.objects.filter(owner=request.user).count()
+        messages_count = EncryptedMessage.objects.filter(
+            recipient=request.user
+        ).count() + EncryptedMessage.objects.filter(
+            sender=request.user
+        ).count()
+        contacts_count = Contact.objects.filter(owner=request.user, is_active=True).count()
+        audit_logs_count = AuditLog.objects.filter(user=request.user).count()
+        
+        return Response({
+            'files': files_count,
+            'messages': messages_count,
+            'contacts': contacts_count,
+            'audit_logs': audit_logs_count,
+        })
+    except Exception as e:
+        return Response(
+            {'error': f'Failed to fetch stats: {str(e)}'},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
 
 
 def get_client_ip(request):

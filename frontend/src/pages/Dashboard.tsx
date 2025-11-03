@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 import {
@@ -20,6 +21,7 @@ interface DashboardStats {
 
 const Dashboard: React.FC = () => {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [stats, setStats] = useState<DashboardStats>({
     totalFiles: 0,
     totalMessages: 0,
@@ -34,18 +36,14 @@ const Dashboard: React.FC = () => {
 
   const fetchDashboardData = async () => {
     try {
-      const [filesResponse, messagesResponse, contactsResponse, auditResponse] = await Promise.all([
-        axios.get('/api/files/'),
-        axios.get('/api/messages/'),
-        axios.get('/api/contacts/'),
-        axios.get('/api/audit/'),
-      ]);
-
+      // Use the optimized dashboard stats endpoint
+      const response = await axios.get('/api/dashboard/stats/');
+      
       setStats({
-        totalFiles: filesResponse.data.count || filesResponse.data.length || 0,
-        totalMessages: messagesResponse.data.count || messagesResponse.data.length || 0,
-        totalContacts: contactsResponse.data.count || contactsResponse.data.length || 0,
-        auditLogs: auditResponse.data.count || auditResponse.data.length || 0,
+        totalFiles: response.data.files || 0,
+        totalMessages: response.data.messages || 0,
+        totalContacts: response.data.contacts || 0,
+        auditLogs: response.data.audit_logs || 0,
       });
     } catch (error) {
       console.error('Failed to fetch dashboard data:', error);
@@ -163,15 +161,24 @@ const Dashboard: React.FC = () => {
         <div className="px-4 py-5 sm:p-6">
           <h3 className="text-lg font-medium text-gray-900 mb-4">Quick Actions</h3>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <button className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500">
+            <button 
+              onClick={() => navigate('/upload')}
+              className="inline-flex items-center justify-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500"
+            >
               <CloudArrowUpIcon className="h-5 w-5 mr-2" />
               Upload File
             </button>
-            <button className="inline-flex items-center px-4 py-2 border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500">
+            <button 
+              onClick={() => navigate('/inbox')}
+              className="inline-flex items-center justify-center px-4 py-2 border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500"
+            >
               <InboxIcon className="h-5 w-5 mr-2" />
               Send Message
             </button>
-            <button className="inline-flex items-center px-4 py-2 border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500">
+            <button 
+              onClick={() => navigate('/keys')}
+              className="inline-flex items-center justify-center px-4 py-2 border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500"
+            >
               <KeyIcon className="h-5 w-5 mr-2" />
               Manage Keys
             </button>

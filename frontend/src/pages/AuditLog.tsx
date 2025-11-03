@@ -39,10 +39,12 @@ const AuditLog: React.FC = () => {
   const fetchAuditLogs = async () => {
     try {
       const response = await axios.get('/api/audit/');
-      setLogs(response.data.results || response.data);
+      const logsData = response.data.results || response.data;
+      setLogs(Array.isArray(logsData) ? logsData : []);
     } catch (error) {
       console.error('Failed to fetch audit logs:', error);
       toast.error('Failed to load audit logs');
+      setLogs([]);
     } finally {
       setLoading(false);
     }

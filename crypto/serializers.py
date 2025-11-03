@@ -70,12 +70,26 @@ class EncryptedMessageSerializer(serializers.ModelSerializer):
     """Encrypted message serializer"""
     
     sender_name = serializers.CharField(source='sender.get_full_name', read_only=True)
+    is_accessible = serializers.SerializerMethodField()
+    time_remaining = serializers.SerializerMethodField()
     
     class Meta:
         model = EncryptedMessage
         fields = ['id', 'sender', 'sender_name', 'recipient_email', 'message_type', 
-                 'is_read', 'read_at', 'expires_at', 'created_at', 'updated_at']
+                 'is_read', 'read_at', 'is_destroyed', 'destroyed_at', 'expires_at', 
+                 'is_accessible', 'time_remaining', 'created_at', 'updated_at']
         read_only_fields = ['id', 'sender', 'created_at', 'updated_at']
+    
+    def get_is_accessible(self, obj):
+        return obj.is_accessible()
+    
+    def get_time_remaining(self, obj):
+        """Get time remaining in minutes before expiration"""
+        from django.utils import timezone
+        if obj.expires_at:
+            remaining = obj.expires_at - timezone.now()
+            return max(0, int(remaining.total_seconds() / 60))
+        return None
 
 
 class EncryptedMessageCreateSerializer(serializers.Serializer):
@@ -167,8 +181,9 @@ class KeyVersionSerializer(serializers.ModelSerializer):
     
     class Meta:
         model = KeyVersion
-        fields = ['id', 'public_key', 'version', 'is_active', 'created_at', 'revoked_at']
+        fields = ['id', 'public_key', 'ed25519_public_key', 'key_id', 'version', 'is_active', 'created_at', 'revoked_at']
         read_only_fields = ['id', 'created_at', 'revoked_at']
+        # Note: encrypted_private_key is intentionally excluded from serialization for security
 
 
 class PublicKeyUpdateSerializer(serializers.Serializer):

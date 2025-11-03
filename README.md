@@ -1,14 +1,16 @@
 # CCNS - Confidential Communication and Network Security
 
-A full-stack web platform for confidential file and message exchange with end-to-end encryption, implementing AES-GCM for content encryption and RSA-OAEP for wrapping AES keys per recipient.
+A full-stack web platform for confidential messaging and file exchange with strong end-to-end encryption primitives and an emphasis on ephemeral, privacy-preserving workflows.
 
-## Features
+This README has been updated to reflect recent features added to the project (one-time read messages / self-destruct, 90-minute expiration, all-file support, updated key management and frontend flows).
 
-### 🔐 End-to-End Encryption
-- **AES-GCM** for content encryption with authenticated encryption
-- **RSA-OAEP** for wrapping AES keys per recipient
-- **Ed25519** digital signatures for integrity verification
-- Server only stores ciphertext - never plaintext or keys
+## Highlights (new and key features)
+
+- One-time read (self-destructing) messages: messages are destroyed server-side immediately after a successful decrypt/read.
+- 90-minute expiration: messages automatically expire 90 minutes after being sent and become inaccessible.
+- All file types supported: no enforced hard size limit by the application; the UI warns users when files are large (50MB+).
+- Multiple key versions and safe key rotation: users can have multiple key versions, private keys are encrypted at rest (AES-256-GCM), and public keys are emailed on generation.
+- Client-side encryption and hybrid cryptography: AES-GCM for content, RSA (RSA-OAEP) for wrapping per-recipient AES keys, Ed25519 for signatures.
 
 ### 🔑 Key Management
 - Automatic RSA key pair generation on user signup
@@ -51,14 +53,14 @@ A full-stack web platform for confidential file and message exchange with end-to
 - **Token-based authentication**
 - **CORS support** for frontend integration
 
-### Frontend (React)
+### Frontend (React / TypeScript)
 - **TypeScript** for type safety
 - **React Router** for navigation
 - **Context API** for state management
 - **Axios** for API communication
 - **Crypto-JS** for client-side encryption
 
-### Security Features
+### Security Features (Updated)
 - **Client-side encryption** - data encrypted before transmission
 - **Hybrid encryption** - AES for content, RSA for key wrapping
 - **Digital signatures** - Ed25519 for integrity verification
@@ -165,7 +167,7 @@ A full-stack web platform for confidential file and message exchange with end-to
 - **Audit trail** provides tamper-evident logging
 - **Signature verification** ensures message integrity
 
-## API Endpoints
+## API Endpoints (Updated)
 
 ### Authentication
 - `POST /api/auth/register/` - User registration
@@ -197,7 +199,7 @@ A full-stack web platform for confidential file and message exchange with end-to
 
 ## Development
 
-### Project Structure
+### Project Structure (Updated)
 ```
 ccns/
 ├── ccns_backend/          # Django project settings
@@ -244,3 +246,4 @@ This project is for educational and demonstration purposes. Please ensure compli
 - Cryptography library for Python
 - Crypto-JS for JavaScript
 - Heroicons for UI icons
+

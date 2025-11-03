@@ -28,13 +28,16 @@ class UserRegistrationView(generics.CreateAPIView):
         if serializer.is_valid():
             try:
                 with transaction.atomic():
-                    # Create user
-                    user = serializer.save()
-                    user.set_password(request.data.get('password'))
-                    user.save()
+                    # Get password before hashing
+                    raw_password = request.data.get('password')
                     
-                    # Generate cryptographic keys
-                    rsa_private, rsa_public, ed25519_private, ed25519_public = KeyManager.generate_user_keys(user)
+                    # Create user (password is hashed in serializer)
+                    user = serializer.save()
+                    
+                    # Generate cryptographic keys with user's password for encryption
+                    # SECURITY: Private keys are encrypted with password and stored server-side
+                    # Only public keys are returned for email notification
+                    key_info = KeyManager.generate_user_keys(user, raw_password)
                     
                     # Create user profile
                     UserProfile.objects.create(user=user)
@@ -46,7 +49,7 @@ class UserRegistrationView(generics.CreateAPIView):
                     try:
                         send_mail(
                             'Welcome to CCNS - Your Public Key',
-                            f'Your public key has been generated:\n\n{rsa_public}\n\nPlease save this key securely.',
+                            f'Welcome to CCNS!\n\nYour public key (Version {key_info["version"]}) has been generated:\n\n{key_info["rsa_public"]}\n\nKey ID: {key_info["key_id"]}\n\nPlease save this key securely. You can generate additional keys from the Key Manager.',
                             settings.EMAIL_HOST_USER,
                             [user.email],
                             fail_silently=False,
@@ -61,8 +64,8 @@ class UserRegistrationView(generics.CreateAPIView):
                         action='key_generate',
                         resource_type='user',
                         resource_id=user.id,
-                        details={'email': user.email},
-                        ip_address=self.get_client_ip(request),
+                        details={'email': user.email, 'version': key_info['version']},
+                        ip_address=get_client_ip(request),
                         user_agent=request.META.get('HTTP_USER_AGENT')
                     )
                     
@@ -113,7 +116,7 @@ class UserLoginView(generics.GenericAPIView):
                 resource_type='user',
                 resource_id=user.id,
                 details={'email': user.email},
-                ip_address=self.get_client_ip(request),
+                ip_address=get_client_ip(request),
                 user_agent=request.META.get('HTTP_USER_AGENT')
             )
             
@@ -132,7 +135,7 @@ class UserLoginView(generics.GenericAPIView):
                     resource_type='user',
                     resource_id=user.id,
                     details={'reason': 'Invalid password', 'email': email},
-                    ip_address=self.get_client_ip(request),
+                    ip_address=get_client_ip(request),
                     user_agent=request.META.get('HTTP_USER_AGENT')
                 )
             except User.DoesNotExist:
@@ -161,7 +164,7 @@ class UserLogoutView(generics.GenericAPIView):
                 resource_type='user',
                 resource_id=request.user.id,
                 details={'email': request.user.email},
-                ip_address=self.get_client_ip(request),
+                ip_address=get_client_ip(request),
                 user_agent=request.META.get('HTTP_USER_AGENT')
             )
             

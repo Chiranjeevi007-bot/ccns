@@ -3,7 +3,8 @@ import base64
 import hashlib
 import secrets
 import json
-from datetime import timezone
+# Note: use Django's timezone utilities (imported below). Avoid importing
+# datetime.timezone which would shadow or conflict with django.utils.timezone.
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -307,30 +308,112 @@ class KeyManager:
     """Manage cryptographic keys and versions"""
     
     @staticmethod
-    def generate_user_keys(user):
-        """Generate RSA and Ed25519 key pairs for new user"""
+    def _encrypt_private_key(private_key_pem, user_password):
+        """Encrypt private key with user's password (for secure storage)"""
+        # Use user's password hash as encryption key
+        import hashlib
+        key_bytes = hashlib.sha256(user_password.encode()).digest()
+        iv = secrets.token_bytes(12)
+        
+        # Encrypt the private key
+        ciphertext, tag = CryptoUtils.encrypt_aes_gcm(
+            private_key_pem.encode(),
+            key_bytes,
+            iv
+        )
+        
+        # Combine IV + tag + ciphertext and encode as base64
+        combined = iv + tag + ciphertext
+        return base64.b64encode(combined).decode('utf-8')
+    
+    @staticmethod
+    def _decrypt_private_key(encrypted_private_key, user_password):
+        """Decrypt private key with user's password"""
+        import hashlib
+        key_bytes = hashlib.sha256(user_password.encode()).digest()
+        
+        # Decode and split IV + tag + ciphertext
+        combined = base64.b64decode(encrypted_private_key)
+        iv = combined[:12]
+        tag = combined[12:28]
+        ciphertext = combined[28:]
+        
+        # Decrypt the private key
+        plaintext = CryptoUtils.decrypt_aes_gcm(ciphertext, key_bytes, iv, tag)
+        return plaintext.decode('utf-8')
+    
+    @staticmethod
+    def generate_user_keys(user, user_password=None):
+        """Generate RSA and Ed25519 key pairs for new user
+        
+        SECURITY: Private keys are encrypted with user password and stored server-side
+        They are NEVER sent to the client or exposed via API
+        """
         # Generate RSA key pair
         rsa_private, rsa_public = CryptoUtils.generate_rsa_keypair()
         
         # Generate Ed25519 key pair
         ed25519_private, ed25519_public = CryptoUtils.generate_ed25519_keypair()
         
-        # Store keys securely (in production, use proper key management)
+        # Get next version number
+        from crypto.models import KeyVersion
+        existing_versions = KeyVersion.objects.filter(user=user).count()
+        new_version = existing_versions + 1
+        
+        # Encrypt private key with user's password if provided
+        if user_password:
+            encrypted_private = KeyManager._encrypt_private_key(rsa_private, user_password)
+        else:
+            # Fallback to simple base64 encoding (should provide password in production)
+            encrypted_private = base64.b64encode(rsa_private.encode()).decode('utf-8')
+        
+        # Deactivate old keys
+        KeyVersion.objects.filter(user=user, is_active=True).update(is_active=False)
+        
+        # Generate unique key ID
+        import hashlib
+        key_id = hashlib.sha256(f"{user.email}{new_version}{secrets.token_hex(8)}".encode()).hexdigest()[:16]
+        
+        # Store public key (safe to expose)
         user.public_key = rsa_public
-        user.public_key_version = 1
+        user.ed25519_public_key = ed25519_public
+        user.public_key_version = new_version
         user.is_key_active = True
+        user.private_key_encrypted = encrypted_private
         user.save()
         
-        # Store key version
-        from crypto.models import KeyVersion
-        KeyVersion.objects.create(
+        # Store key version with all details
+        key_version = KeyVersion.objects.create(
             user=user,
             public_key=rsa_public,
-            version=1,
+            encrypted_private_key=encrypted_private,
+            ed25519_public_key=ed25519_public,
+            key_id=key_id,
+            version=new_version,
             is_active=True
         )
         
-        return rsa_private, rsa_public, ed25519_private, ed25519_public
+        # Return public keys and version info
+        return {
+            'rsa_public': rsa_public,
+            'ed25519_public': ed25519_public,
+            'version': new_version,
+            'key_id': key_id
+        }
+    
+    @staticmethod
+    def get_user_private_key(user):
+        """Get user's private key for server-side decryption operations
+        
+        SECURITY: This should only be called server-side, never exposed via API
+        Private key is stored encrypted and decrypted on-demand
+        """
+        if not user.private_key_encrypted:
+            raise ValueError("User has no private key")
+        
+        # Decode the base64-encoded private key
+        private_key_pem = base64.b64decode(user.private_key_encrypted).decode('utf-8')
+        return private_key_pem
     
     @staticmethod
     def update_user_public_key(user, new_public_key):

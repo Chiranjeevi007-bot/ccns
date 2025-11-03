@@ -10,6 +10,8 @@ class User(AbstractUser):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     email = models.EmailField(unique=True)
     public_key = models.TextField(blank=True, null=True)
+    ed25519_public_key = models.TextField(blank=True, null=True)  # Ed25519 signing key
+    private_key_encrypted = models.TextField(blank=True, null=True)  # Stored encrypted, never exposed to client
     public_key_version = models.IntegerField(default=1)
     is_key_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -17,7 +19,7 @@ class User(AbstractUser):
     
     # Override username to use email
     USERNAME_FIELD = 'email'
-    REQUIRED_FIELDS = ['username']
+    REQUIRED_FIELDS = []  # No additional required fields since email is the USERNAME_FIELD
     
     class Meta:
         db_table = 'users'
